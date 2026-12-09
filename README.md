@@ -28,7 +28,13 @@ dart compile exe packages/wansync_cli/bin/wansync.dart -o wansync
 
 **方式 A：GitHub Actions 下载（推荐，无需本地装 Dart）**
 
-把仓库推到 GitHub 后，CI 会自动编译 4 个平台产物并作为 artifact 上传：
+每次推送到 `main`，CI 会自动编译 4 个平台产物并作为 artifact 挂在那次运行记录上。
+
+下载入口：<https://github.com/Tyan66666/wansync-cli/actions/workflows/ci.yml>
+
+1. 打开上面的链接，点最上面一条**绿色的**运行记录（标题就是那次提交的说明）
+2. 页面底部 **Artifacts** 区域，点对应平台的名字下载 zip
+3. 解压得到一个可执行文件，拷贝到目标设备即可（macOS/Linux 可能要 `chmod +x`）
 
 | artifact 名 | 适用设备 |
 |---|---|
@@ -37,7 +43,14 @@ dart compile exe packages/wansync_cli/bin/wansync.dart -o wansync
 | `wansync-macos-arm64` | Mac（Apple Silicon） |
 | `wansync-windows-x64` | Windows |
 
-下载后解压得到单个可执行文件，直接拷贝到设备上。
+> 注意：artifact 是挂在**单次运行**上的，默认保留 90 天，不会自动更新成"最新版"。
+> 想要某个提交的二进制，就去找那个提交对应的运行记录。直接命令行下载也行：
+>
+> ```bash
+> gh run download -R Tyan66666/wansync-cli -n wansync-linux-x64   # 最近一次成功的运行
+> gh run list -R Tyan66666/wansync-cli -w ci.yml                 # 先看运行列表，拿 run ID
+> gh run download <run-id> -R Tyan66666/wansync-cli -n wansync-linux-arm64
+> ```
 
 **方式 B：在目标设备上自己编译**
 
