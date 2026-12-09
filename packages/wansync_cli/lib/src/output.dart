@@ -13,6 +13,27 @@ String formatSummaryText(SyncSummary summary) {
     return buf.toString();
   }
 
+  // 取数诊断：区分「OneLap 没记录」和「有记录但被过滤」，以及 OTM 预导入状态
+  final otmNote = summary.otmImportNote;
+  if (summary.rangeStart.isNotEmpty) {
+    buf.writeln('查询范围: ${summary.rangeStart} ~ ${summary.rangeEnd}');
+  }
+  buf.writeln('服务端返回: ${summary.serverReturned} 条');
+  if (summary.outOfRange > 0) {
+    buf.writeln('早于范围跳过: ${summary.outOfRange}');
+  }
+  if (summary.invalidRecords > 0) {
+    buf.writeln('时间无效跳过: ${summary.invalidRecords}');
+  }
+  if (otmNote != null) {
+    buf.writeln(otmNote);
+  }
+  if (summary.fetched == 0) {
+    buf.writeln();
+    buf.writeln(summary.emptyResultHint);
+    return buf.toString();
+  }
+
   buf.writeln('成功上传: ${summary.success}');
   if (summary.failed > 0) {
     buf.writeln('失败: ${summary.failed}');
@@ -100,6 +121,15 @@ String formatSummaryJson(SyncSummary summary) {
     'failed': summary.failed,
     'abortedReason': summary.abortedReason,
     'failureReasons': summary.failureReasons,
+    'fetchDiagnostics': {
+      'serverReturned': summary.serverReturned,
+      'outOfRange': summary.outOfRange,
+      'invalidRecords': summary.invalidRecords,
+      'rangeStart': summary.rangeStart,
+      'rangeEnd': summary.rangeEnd,
+      'otmImported': summary.otmImported,
+      'otmImportError': summary.otmImportError,
+    },
     'platforms': {
       'strava': _platformJson(
         summary.stravaSuccess,

@@ -19,6 +19,24 @@ bool resolveGcjCorrection(bool? cliValue, bool configValue) {
   return cliValue ?? configValue;
 }
 
+/// `--gcj-correction` / `--no-gcj-correction` 覆盖配置里的分平台开关。
+///
+/// CLI 只有一个全局开关，语义是「一次性覆盖所有平台」：显式给出时就按它
+/// 统一设置四个平台；不给时完全沿用配置（含旧版 `gcjCorrectionEnabled`
+/// 只作用于 Strava 的迁移逻辑）。
+GcjCorrectionSettings resolveGcjCorrectionSettings(
+  bool? cliValue,
+  GcjCorrectionSettings configValue,
+) {
+  if (cliValue == null) return configValue;
+  return GcjCorrectionSettings(
+    strava: cliValue,
+    xingzhe: cliValue,
+    intervalsIcu: cliValue,
+    outbase: cliValue,
+  );
+}
+
 /// 读取配置文件 JSON 并校验（AppConfig.fromJson 自带版本校验）。
 /// 支持 JSONC：配置可带 `//` 与 `/* */` 注释（json5 解析）。
 AppConfig loadConfig(String path) {
@@ -167,8 +185,11 @@ Future<SyncSummary> runSync(CliOptions options, AppConfig config) async {
   }
 
   // OneLap（必用：数据源）
+  // 登录域名必须与 OTM 一致：www.onelap.cn 签发的 token 已不被 /api/otm/*
+  // 接受（403 Authorization fail!）。详见 OneLapClient.loginBaseUrl。
   final oneLap = OneLapClient(
     baseUrl: 'https://www.onelap.cn',
+    loginBaseUrl: 'https://otm.onelap.cn',
     username: get(SettingsService.keyOneLapUsername),
     password: get(SettingsService.keyOneLapPassword),
   );
@@ -214,7 +235,7 @@ Future<SyncSummary> runSync(CliOptions options, AppConfig config) async {
   // Xingzhe
   XingzheClient? xingzhe;
   if (uploadToXingzhe) {
-    xingzhe = XingzheClient.create(
+    xingzhe = await XingzheClient.create(
       username: get(SettingsService.keyXingzheUsername),
       password: get(SettingsService.keyXingzhePassword),
       sessionId: get(SettingsService.keyXingzheSessionId),
@@ -267,6 +288,11 @@ Future<SyncSummary> runSync(CliOptions options, AppConfig config) async {
     loadCacheDirectory: () async => downloadDir,
   );
 
+  final gcjCorrection = resolveGcjCorrectionSettings(
+    options.gcjCorrection,
+    GcjCorrectionSettings.fromSettings(settings),
+  );
+
   final engine = SyncEngine(
     oneLapClient: oneLap,
     stravaClient: strava,
@@ -274,10 +300,7 @@ Future<SyncSummary> runSync(CliOptions options, AppConfig config) async {
     intervalsIcuClient: intervalsIcu,
     outbaseClient: outbase,
     stateStore: stateStore,
-    gcjCorrectionEnabled: resolveGcjCorrection(
-      options.gcjCorrection,
-      get(SettingsService.keyGcjCorrectionEnabled) == 'true',
-    ),
+    gcjCorrection: gcjCorrection,
     rewriteService: rewriteService,
     uploadToStrava: uploadToStrava,
     uploadToXingzhe: uploadToXingzhe,

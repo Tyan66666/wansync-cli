@@ -18,8 +18,8 @@ CliOptions? parseArgs(List<String> args) {
     ..addFlag(
       'gcj-correction',
       help:
-          'GCJ-02 → WGS-84 坐标转换（默认用配置 sync.gcjCorrectionEnabled，'
-          '--gcj-correction 强制开 / --no-gcj-correction 强制关）',
+          'GCJ-02 → WGS-84 坐标转换（默认用配置 sync.gcjCorrection 分平台开关；'
+          '--gcj-correction 统一强制开 / --no-gcj-correction 统一强制关）',
       defaultsTo: null,
     )
     ..addFlag('verbose', abbr: 'v', help: '详细输出', negatable: false)
@@ -38,7 +38,12 @@ CliOptions? parseArgs(List<String> args) {
     return null;
   }
   if (parsed['version'] as bool) {
-    stdout.writeln('wansync 0.1.0');
+    // release 构建用 `-D WANSYNC_VERSION=x.y.z` 注入 tag 版本；本地默认 0.1.0
+    const buildVersion = String.fromEnvironment(
+      'WANSYNC_VERSION',
+      defaultValue: '0.1.0',
+    );
+    stdout.writeln('wansync $buildVersion');
     return null;
   }
 
@@ -131,7 +136,13 @@ ${parser.usage}
       },
       "sync": {
         "lookbackDays": 3,                       // 默认回看天数
-        "gcjCorrectionEnabled": false,           // GCJ-02 → WGS-84 坐标转换
+        "gcjCorrectionEnabled": false,           // 【旧】GCJ 纠偏，等价于只开 Strava
+        "gcjCorrection": {                       // 分平台 GCJ-02 → WGS-84 纠偏开关
+          "strava": false,
+          "xingzhe": false,
+          "intervalsIcu": false,
+          "outbase": false
+        },
         "uploadToStrava": true,                  // 各平台上送开关
         "uploadToXingzhe": false,
         "uploadToIntervalsIcu": false,
@@ -142,6 +153,7 @@ ${parser.usage}
 
   说明:
   - onelap 必填；其余平台按 sync.uploadTo* 开关决定是否启用，也可用 --platform 临时覆盖
+  - 旧配置只有 sync.gcjCorrectionEnabled 时按「仅 Strava 纠偏」处理
   - Strava 支持两种模式：api（token 自动刷新并回写）与 web（webCookies，过期需在 App 重新导出）
   - 配置文件支持 JSONC 注释（// 与 /* */），可直接参考 config.json.example 编写
   - 配置含账号密码与 token，请勿提交到版本库

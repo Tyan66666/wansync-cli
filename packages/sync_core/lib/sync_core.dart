@@ -13,6 +13,7 @@ export 'services/config_service.dart';
 export 'services/coordinate_converter.dart';
 export 'services/dedupe_service.dart';
 export 'services/fit_coordinate_rewrite_service.dart';
+export 'services/gcj_correction_settings.dart';
 export 'services/intervals_icu_client.dart';
 export 'services/isolate_helpers.dart';
 export 'services/onelap_client.dart';

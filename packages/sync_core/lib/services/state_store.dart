@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import '../models/sync_record.dart';
 import '../models/sync_result_banner.dart';
+import 'dedupe_service.dart';
 
 class StateStore {
   /// 状态文件路径（CLI 注入；不传时用系统临时目录，便于测试）。
@@ -81,17 +82,31 @@ class StateStore {
     await file.writeAsString(jsonEncode(data));
   }
 
-  // ---- dedupe ----
-
   Future<bool> isSynced(String fingerprint) async {
     final data = await _load();
     return (data['synced'] as Map).containsKey(fingerprint);
+  }
+
+  /// `state.json` 里平台的标准存储 key。
+  ///
+  /// 分享导入上传曾把 Intervals.icu 存成 `intervalsIcu`，自动同步用
+  /// `intervals_icu`；两种拼写必须解析到同一份状态。
+  static String _canonicalPlatform(String platform) {
+    return platform == 'intervalsIcu' ? 'intervals_icu' : platform;
+  }
+
+  /// 某平台可能被存过的所有存储 key（含历史别名），标准 key 排第一。
+  static List<String> _platformAliases(String platform) {
+    return _canonicalPlatform(platform) == 'intervals_icu'
+        ? const <String>['intervals_icu', 'intervalsIcu']
+        : <String>[_canonicalPlatform(platform)];
   }
 
   /// 检查某 fingerprint 是否已成功上传到指定平台。
   /// 优先用 dedupeKey 查（稳定 key）；fallback 到 synced 指纹表。
   Future<bool> isAlreadyUploaded(String fingerprint, String platform) async {
     final data = await _load();
+    final aliases = _platformAliases(platform);
     // 1. 优先查 dedupeKeys（稳定的，按 startTime+distance 生成）
     final dedupeKeys = data['dedupeKeys'] as Map?;
     if (dedupeKeys != null) {
@@ -99,15 +114,17 @@ class StateStore {
         final v = entry.value;
         if (v is Map && (v['fingerprint'] as String?) == fingerprint) {
           final platforms = v['platforms'] as Map?;
-          if (platforms?[platform] == 'success') return true;
+          if (aliases.any((alias) => platforms?[alias] == 'success')) {
+            return true;
+          }
         }
       }
     }
     // 2. fallback：查 synced 指纹表（老格式兼容）
     final synced = (data['synced'] as Map)[fingerprint] as Map?;
     if (synced != null) {
-      final status = synced['platforms']?[platform] as String?;
-      return status == 'success';
+      final platforms = synced['platforms'] as Map?;
+      return aliases.any((alias) => platforms?[alias] == 'success');
     }
     return false;
   }
@@ -116,20 +133,26 @@ class StateStore {
     final data = await _load();
     final synced = (data['synced'] as Map)[fingerprint] as Map?;
     if (synced == null) return null;
-    final id = synced['${platform}_activity_id'];
-    if (id is int) return id;
-    if (id is num) return id.toInt();
+    for (final alias in _platformAliases(platform)) {
+      final id = synced['${alias}_activity_id'];
+      if (id is int) return id;
+      if (id is num) return id.toInt();
+    }
     return null;
   }
 
   Future<void> clearPlatformStatus(String fingerprint, String platform) async {
     final data = await _load();
+    final aliases = _platformAliases(platform);
 
     // 1. Clear synced table
     final synced = (data['synced'] as Map)[fingerprint] as Map?;
     if (synced != null) {
-      (synced['platforms'] as Map?)?.remove(platform);
-      synced.remove('${platform}_activity_id');
+      final platforms = synced['platforms'] as Map?;
+      for (final alias in aliases) {
+        platforms?.remove(alias);
+        synced.remove('${alias}_activity_id');
+      }
     }
 
     // 2. Clear dedupeKeys
@@ -138,7 +161,10 @@ class StateStore {
       for (final entry in dedupeKeys.entries) {
         final v = entry.value;
         if (v is Map && (v['fingerprint'] as String?) == fingerprint) {
-          (v['platforms'] as Map?)?.remove(platform);
+          final platforms = v['platforms'] as Map?;
+          for (final alias in aliases) {
+            platforms?.remove(alias);
+          }
           break;
         }
       }
@@ -146,8 +172,6 @@ class StateStore {
     await _save(data);
   }
 
-  /// 标记 fingerprint 已成功上传到指定平台（记录 remoteActivityId）。
-  /// 支持同一 fingerprint 标记多个平台，互不影响。
   Future<void> markSynced(String fingerprint, int? stravaActivityId) async {
     final data = await _load();
     final synced = (data['synced'] as Map)[fingerprint] as Map? ?? {};
@@ -157,34 +181,43 @@ class StateStore {
     await _save(data);
   }
 
-  /// 按平台标记已同步（记录该平台的成功状态）。
-  /// 同时更新 dedupeKeys 中对应 entry 的 platforms 状态（保持一致性）。
   Future<void> markPlatformSynced(
     String fingerprint,
     String platform,
     int? remoteActivityId,
   ) async {
     final data = await _load();
+    final canonicalPlatform = _canonicalPlatform(platform);
     final synced = (data['synced'] as Map)[fingerprint] as Map? ?? {};
     synced['platforms'] ??= {};
-    (synced['platforms'] as Map)[platform] = 'success';
+    (synced['platforms'] as Map)[canonicalPlatform] = 'success';
     synced['synced_at'] = DateTime.now().toUtc().toIso8601String();
     if (remoteActivityId != null) {
-      synced['${platform}_activity_id'] = remoteActivityId;
+      synced['${canonicalPlatform}_activity_id'] = remoteActivityId;
     }
     (data['synced'] as Map)[fingerprint] = synced;
 
-    // 同步更新 dedupeKeys 中对应 fingerprint 的 platforms 状态
     final dedupeKeys = data['dedupeKeys'] as Map?;
     if (dedupeKeys != null) {
       for (final entry in dedupeKeys.entries) {
         final v = entry.value;
         if (v is Map && (v['fingerprint'] as String?) == fingerprint) {
-          (v['platforms'] as Map? ?? {})[platform] = 'success';
+          (v['platforms'] as Map? ?? {})[canonicalPlatform] = 'success';
           break;
         }
       }
     }
+    await _save(data);
+  }
+
+  /// 清空所有平台的已同步标记与 dedupeKey。
+  ///
+  /// 同步历史有意保留，用户仍能看到重置前上传过什么；下一次同步会把所有
+  /// 活动当作未同步，重新上传到所有已启用平台。
+  Future<void> resetSyncState() async {
+    final data = await _load();
+    data['synced'] = <String, dynamic>{};
+    data['dedupeKeys'] = <String, dynamic>{};
     await _save(data);
   }
 
@@ -197,22 +230,57 @@ class StateStore {
         .reduce((a, b) => a.compareTo(b) >= 0 ? a : b);
   }
 
-  // ---- dedupeKey 持久化（时间+距离兜底判重） ----
-
-  /// dedupeKey = "{startTime}_{distanceM}"，用于指纹不稳定时的兜底判重。
-  /// dedupeKey 存在 → 说明该活动已完整同步过（所有平台），跳过下载。
+  /// 是否已有该 dedupeKey 的记录（按归一化起始时间 + 距离匹配，兼容旧格式）。
   /// 同时存 fingerprint 用于后续运行按平台判断（`isAlreadyUploaded` 查询 synced 指纹表）。
   Future<bool> isDedupeKey(String dedupeKey) async {
     final data = await _load();
-    return ((data['dedupeKeys'] as Map?)?.containsKey(dedupeKey) ?? false);
+    final dedupeKeys = (data['dedupeKeys'] as Map?) ?? {};
+    return _matchDedupeKey(dedupeKeys, dedupeKey) != null;
   }
 
   /// 获取 dedupeKey 对应的指纹（用于按平台跳过判断）
   Future<String?> getDedupeKeyFingerprint(String dedupeKey) async {
     final data = await _load();
-    final entry = (data['dedupeKeys'] as Map?)?[dedupeKey];
-    if (entry == null) return null;
-    return (entry as Map)['fingerprint'] as String?;
+    final dedupeKeys = (data['dedupeKeys'] as Map?) ?? {};
+    final matchedKey = _matchDedupeKey(dedupeKeys, dedupeKey);
+    if (matchedKey == null) return null;
+    final entry = dedupeKeys[matchedKey];
+    if (entry is! Map) return null;
+    return entry['fingerprint'] as String?;
+  }
+
+  /// 用规范化后的 key 去匹配已存的 key。
+  ///
+  /// 旧格式 key 尾部多一段 `_timeSeconds`，起始时间也可能是未归一化的
+  /// OneLap 本地时间；所以按「归一化起始时间 + 距离」比较，而不是按字符串。
+  static String? _matchDedupeKey(Map dedupeKeys, String dedupeKey) {
+    if (dedupeKeys.containsKey(dedupeKey)) {
+      return dedupeKey;
+    }
+    final (String, String)? candidates = _splitDedupeKey(dedupeKey);
+    if (candidates == null) {
+      return null;
+    }
+    for (final key in dedupeKeys.keys) {
+      final (String, String)? stored = _splitDedupeKey('$key');
+      if (stored == null) {
+        continue;
+      }
+      if (stored.$1 == candidates.$1 && stored.$2 == candidates.$2) {
+        return '$key';
+      }
+    }
+    return null;
+  }
+
+  /// 把 `{startTime}_{distance}[_{duration}]` 拆成归一化起始时间与距离。
+  /// 不符合格式的 key 返回 null。
+  static (String, String)? _splitDedupeKey(String key) {
+    final List<String> parts = key.split('_');
+    if (parts.length < 2 || parts[0].isEmpty) {
+      return null;
+    }
+    return (normalizeDedupeStartTime(parts[0]), parts[1]);
   }
 
   /// 同步成功后保存 dedupeKey（防止指纹变化导致的重复上传）。
@@ -231,15 +299,11 @@ class StateStore {
     await _save(data);
   }
 
-  // ---- sync history ----
-
-  /// Save a batch of sync records (one per activity synced this run)
   Future<void> saveSyncRecords(List<SyncRecord> records) async {
     final data = await _load();
     final history = (data['history'] as List).cast<Map<String, dynamic>>();
 
     for (final record in records) {
-      // Update existing record when the same history identity already exists.
       final existingIdx = history.indexWhere(
         (r) => _historyMatches(SyncRecord.fromJson(r), record),
       );
@@ -251,7 +315,6 @@ class StateStore {
       }
     }
 
-    // Keep last 500 records
     if (history.length > 500) {
       data['history'] = history.sublist(0, 500);
     } else {
@@ -261,9 +324,6 @@ class StateStore {
     await _save(data);
   }
 
-  /// Load all sync records, optionally filtered by date range.
-  /// Records are deduplicated by fingerprint and merged.
-  /// Sorted by activity startTime descending (newest activity first).
   Future<List<SyncRecord>> loadSyncRecords({
     DateTime? from,
     DateTime? to,
@@ -272,7 +332,6 @@ class StateStore {
     final data = await _load();
     final history = (data['history'] as List).cast<Map<String, dynamic>>();
 
-    // Filter by sync date range (not activity date)
     final filtered = history.where((r) {
       final syncedAt = DateTime.tryParse(r['syncedAt'] ?? '');
       if (syncedAt == null) return false;
@@ -281,8 +340,6 @@ class StateStore {
       return true;
     }).toList();
 
-    // Parse and deduplicate by fingerprint: keep latest synced record for each,
-    // then merge platform results across all records of the same fingerprint
     final Map<String, SyncRecord> merged = {};
     for (final r in filtered) {
       final record = SyncRecord.fromJson(r);
@@ -299,7 +356,6 @@ class StateStore {
 
     final result = merged.values.toList();
 
-    // Sort by activity startTime descending (newest activity first)
     result.sort((a, b) {
       final ta = DateTime.tryParse(a.startTime) ?? DateTime(1970);
       final tb = DateTime.tryParse(b.startTime) ?? DateTime(1970);
@@ -309,18 +365,14 @@ class StateStore {
     return result.take(limit).toList();
   }
 
-  /// Delete all sync records
   Future<void> clearHistory() async {
     final data = await _load();
     data['history'] = <Map<String, dynamic>>[];
     await _save(data);
   }
 
-  // ---- sync result banners ----
-
   static const int _bannerKeepLimit = 7;
 
-  /// 保存一次同步结果 banner（自动清理超出的旧记录）
   Future<void> saveSyncResultBanner(SyncResultBanner banner) async {
     final data = await _load();
     final banners =
@@ -328,7 +380,6 @@ class StateStore {
 
     banners.insert(0, banner.toJson());
 
-    // 超出上限时截断（保留最新的）
     if (banners.length > _bannerKeepLimit) {
       data['banners'] = banners.sublist(0, _bannerKeepLimit);
     } else {
@@ -337,7 +388,6 @@ class StateStore {
     await _save(data);
   }
 
-  /// 加载最近 N 条同步结果 banner
   Future<List<SyncResultBanner>> loadSyncResultBanners({int? limit}) async {
     final data = await _load();
     final banners =
@@ -347,7 +397,6 @@ class StateStore {
     return limit != null ? result.take(limit).toList() : result;
   }
 
-  /// 删除指定 id 的 banner
   Future<void> deleteSyncResultBanner(String bannerId) async {
     final data = await _load();
     final banners =
@@ -357,7 +406,6 @@ class StateStore {
     await _save(data);
   }
 
-  /// 清空所有 banner
   Future<void> clearSyncResultBanners() async {
     final data = await _load();
     data['banners'] = <Map<String, dynamic>>[];

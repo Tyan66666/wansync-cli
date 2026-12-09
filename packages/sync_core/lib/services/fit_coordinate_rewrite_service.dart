@@ -72,22 +72,39 @@ class FitCoordinateRewriteService {
     return outputFile;
   }
 
-  /// Builds a filename from startTime like '2024-01-15.fit', falling back to
-  /// the source filename extension or plain 'rewritten.fit'.
+  /// 生成输出文件名：优先沿用源文件名，让上游展示活动名的平台保持原名；
+  /// 没有源文件名时回退到 startTime 的 `2024-01-15.fit`，最后 `rewritten.fit`。
   String _deriveOutputFilename({String? startTime, String? sourceFilename}) {
+    final String? safeSourceName = _sanitizeFitFilename(sourceFilename);
+    if (safeSourceName != null) {
+      return safeSourceName;
+    }
     if (startTime != null && startTime.length >= 10) {
       final datePart = startTime.substring(0, 10); // 'YYYY-MM-DD'
       return '$datePart.fit';
     }
-    if (sourceFilename != null) {
-      final trimmed = sourceFilename.trim();
-      if (trimmed.isNotEmpty) {
-        final hasFitExt = trimmed.toLowerCase().endsWith('.fit');
-        if (hasFitExt) return trimmed;
-        return '$trimmed.fit';
-      }
-    }
     return 'rewritten.fit';
+  }
+
+  /// 从 [value] 取出一个裸 `*.fit` 文件名；没有可用名字时返回 null。
+  /// 路径分隔符与文件系统保留字符会被替换，保证在临时目录里始终安全。
+  static String? _sanitizeFitFilename(String? value) {
+    final String trimmed = (value ?? '').trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    final String bareName = trimmed.split('/').last.split(r'\').last;
+    final String baseName = bareName.toLowerCase().endsWith('.fit')
+        ? bareName.substring(0, bareName.length - 4)
+        : bareName;
+    final String sanitized = baseName
+        .replaceAll(RegExp(r'[<>:"/\\|?*]+'), '_')
+        .trim();
+    if (sanitized.isEmpty) {
+      return null;
+    }
+    return '$sanitized.fit';
   }
 
   Future<File> _createOutputFile(

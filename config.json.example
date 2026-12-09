@@ -60,8 +60,16 @@
     "sync": {
       // 每次同步默认向后回看的天数（可用 --lookback 覆盖）
       "lookbackDays": 3,
-      // GCJ-02 → WGS-84 坐标转换（国内地图坐标修正，可用 --gcj-correction / --no-gcj-correction 强制覆盖）
+      // GCJ-02 → WGS-84 坐标转换（国内地图坐标修正）
+      // 旧开关：只作用于 Strava，等价于 gcjCorrection.strava；只认旧开关的客户端仍然有效
       "gcjCorrectionEnabled": false,
+      // 分平台纠偏开关（各自独立；可用 --gcj-correction / --no-gcj-correction 统一强制覆盖）
+      "gcjCorrection": {
+        "strava": false,
+        "xingzhe": false,
+        "intervalsIcu": false,
+        "outbase": false
+      },
       // 各平台上送开关：true = 启用
       "uploadToStrava": true,
       "uploadToXingzhe": false,

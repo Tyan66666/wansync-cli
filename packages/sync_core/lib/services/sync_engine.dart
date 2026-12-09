@@ -7,6 +7,7 @@ import '../models/sync_record.dart';
 import 'concurrency_pool.dart';
 import 'dedupe_service.dart';
 import 'fit_coordinate_rewrite_service.dart';
+import 'gcj_correction_settings.dart';
 import 'intervals_icu_client.dart';
 import 'onelap_client.dart';
 import 'outbase_client.dart';
@@ -55,7 +56,7 @@ class SyncEngine {
   final IntervalsIcuClient? intervalsIcuClient;
   final OutbaseClient? outbaseClient;
   final StateStore stateStore;
-  final bool gcjCorrectionEnabled;
+  final GcjCorrectionSettings gcjCorrection;
   final FitCoordinateRewriteService? rewriteService;
   final bool uploadToStrava;
   final bool uploadToXingzhe;
@@ -73,7 +74,7 @@ class SyncEngine {
     this.intervalsIcuClient,
     this.outbaseClient,
     required this.stateStore,
-    this.gcjCorrectionEnabled = false,
+    this.gcjCorrection = const GcjCorrectionSettings(),
     this.rewriteService,
     this.uploadToStrava = true,
     this.uploadToXingzhe = false,
@@ -94,9 +95,12 @@ class SyncEngine {
         sinceDate ?? DateTime.now().subtract(Duration(days: lookbackDays));
     if (!downloadDir.existsSync()) downloadDir.createSync(recursive: true);
 
-    final List<OneLapActivity> activities;
+    final OneLapActivityQuery activityQuery;
     try {
-      activities = await oneLapClient.listFitActivities(since: since);
+      activityQuery = await oneLapClient.fetchActivities(
+        since: since,
+        until: DateTime.now(),
+      );
     } on OnelapRiskControlError {
       return const SyncSummary(
         fetched: 0,
@@ -106,6 +110,7 @@ class SyncEngine {
         abortedReason: 'risk-control',
       );
     }
+    final List<OneLapActivity> activities = activityQuery.activities;
 
     var progress = SyncProgress(
       totalActivities: activities.length,
@@ -202,10 +207,12 @@ class SyncEngine {
       final sessionMeta = dlResult.meta;
       final fitFile = dlResult.file;
 
-      // ---- 2. 生成 dedupeKey（startTime + distance），检查是否命中 ----
+      // ---- 2. 生成 dedupeKey（归一化起始时间 + 距离），检查是否命中 ----
       final distM = sessionMeta.distanceM;
-      final dedupeKey =
-          '${item.startTime}_${distM != null ? distM.round() : 'na'}_${item.timeSeconds ?? 'na'}';
+      final dedupeKey = buildDedupeKey(
+        startTime: item.startTime,
+        distanceM: distM,
+      );
       final alreadyDeduped = await stateStore.isDedupeKey(dedupeKey);
 
       if (alreadyDeduped) {
@@ -221,12 +228,12 @@ class SyncEngine {
           if (uploadToStrava) {
             final already = await stateStore.isAlreadyUploaded(
               storedFp,
-              'strava',
+              SyncPlatform.strava.storageKey,
             );
             if (already) {
               final remoteId = await stateStore.getRemoteActivityId(
                 storedFp,
-                'strava',
+                SyncPlatform.strava.storageKey,
               );
               bool verified = true;
               if (remoteId != null && stravaClient != null) {
@@ -244,14 +251,17 @@ class SyncEngine {
                   ),
                 );
               } else {
-                await stateStore.clearPlatformStatus(storedFp, 'strava');
+                await stateStore.clearPlatformStatus(
+                  storedFp,
+                  SyncPlatform.strava.storageKey,
+                );
               }
             }
           }
           if (uploadToXingzhe) {
             final already = await stateStore.isAlreadyUploaded(
               storedFp,
-              'xingzhe',
+              SyncPlatform.xingzhe.storageKey,
             );
             if (already) {
               skipXingzhe = true;
@@ -269,7 +279,7 @@ class SyncEngine {
           if (uploadToIntervalsIcu) {
             final already = await stateStore.isAlreadyUploaded(
               storedFp,
-              'intervals_icu',
+              SyncPlatform.intervalsIcu.storageKey,
             );
             if (already) {
               skipIntervalsIcu = true;
@@ -287,7 +297,7 @@ class SyncEngine {
           if (uploadToOutbase) {
             final already = await stateStore.isAlreadyUploaded(
               storedFp,
-              'outbase',
+              SyncPlatform.outbase.storageKey,
             );
             if (already) {
               skipOutbase = true;
@@ -359,12 +369,12 @@ class SyncEngine {
         if (uploadToStrava) {
           final already = await stateStore.isAlreadyUploaded(
             currentFingerprint,
-            'strava',
+            SyncPlatform.strava.storageKey,
           );
           if (already) {
             final remoteId = await stateStore.getRemoteActivityId(
               currentFingerprint,
-              'strava',
+              SyncPlatform.strava.storageKey,
             );
             bool verified = true;
             if (remoteId != null && stravaClient != null) {
@@ -384,7 +394,7 @@ class SyncEngine {
             } else {
               await stateStore.clearPlatformStatus(
                 currentFingerprint,
-                'strava',
+                SyncPlatform.strava.storageKey,
               );
             }
           }
@@ -392,7 +402,7 @@ class SyncEngine {
         if (uploadToXingzhe) {
           final already = await stateStore.isAlreadyUploaded(
             currentFingerprint,
-            'xingzhe',
+            SyncPlatform.xingzhe.storageKey,
           );
           if (already) {
             skipXingzhe = true;
@@ -410,7 +420,7 @@ class SyncEngine {
         if (uploadToIntervalsIcu) {
           final already = await stateStore.isAlreadyUploaded(
             currentFingerprint,
-            'intervals_icu',
+            SyncPlatform.intervalsIcu.storageKey,
           );
           if (already) {
             skipIntervalsIcu = true;
@@ -428,7 +438,7 @@ class SyncEngine {
         if (uploadToOutbase) {
           final already = await stateStore.isAlreadyUploaded(
             currentFingerprint,
-            'outbase',
+            SyncPlatform.outbase.storageKey,
           );
           if (already) {
             skipOutbase = true;
@@ -472,8 +482,32 @@ class SyncEngine {
       }
 
       // ---- 5. 上传文件准备 ----
-      // 坐标转换只在 Strava 上传内部执行；其他平台始终使用原始文件。
+      // 坐标转换按平台独立开关；需要纠偏的平台共用同一份改写后的文件。
       final File uploadFile = fitFile;
+      final bool needsCorrection =
+          (uploadToStrava && stravaClient != null && gcjCorrection.strava) ||
+          (uploadToXingzhe && xingzheClient != null && gcjCorrection.xingzhe) ||
+          (uploadToIntervalsIcu &&
+              intervalsIcuClient != null &&
+              gcjCorrection.intervalsIcu) ||
+          (uploadToOutbase && outbaseClient != null && gcjCorrection.outbase);
+      File? correctedFile;
+      String? correctionError;
+      if (needsCorrection) {
+        try {
+          final FitCoordinateRewriteService svc =
+              rewriteService ?? FitCoordinateRewriteService();
+          correctedFile = await svc.rewrite(
+            uploadFile,
+            options: RewriteOptions(
+              startTime: item.startTime,
+              sourceFilename: item.sourceFilename,
+            ),
+          );
+        } catch (e) {
+          correctionError = '坐标转换失败: $e';
+        }
+      }
 
       final List<PlatformSyncResult> platformResults = [];
       int platformsUploaded = 0;
@@ -483,73 +517,85 @@ class SyncEngine {
       progress = progress.copyWith(uploadTotal: progress.uploadTotal + 1);
       onProgress?.call(progress);
 
-      // ---- upload to Strava + Xingzhe in parallel ----
+      // ---- upload to all enabled platforms in parallel ----
       final List<_PlatformUploadResult> stravaResults = [];
       final List<_PlatformUploadResult> xingzheResults = [];
+      final List<_PlatformUploadResult> intervalsIcuResults = [];
+      final List<_PlatformUploadResult> outbaseResults = [];
 
       final List<Future<void>> uploadFutures = [];
 
-      if (uploadToStrava && stravaClient != null) {
-        uploadFutures.add(
-          _uploadToStrava(
-            fingerprint: currentFingerprint,
-            sourceFilename: item.sourceFilename,
-            startTime: item.startTime,
-            sessionMeta: sessionMeta,
-            uploadFile: uploadFile,
-            now: now,
-          ).then((r) => stravaResults.add(r)),
-        );
+      try {
+        if (uploadToStrava && stravaClient != null) {
+          uploadFutures.add(
+            _uploadToStrava(
+              fingerprint: currentFingerprint,
+              sourceFilename: item.sourceFilename,
+              startTime: item.startTime,
+              sessionMeta: sessionMeta,
+              uploadFile: uploadFile,
+              correctedFile: gcjCorrection.strava ? correctedFile : null,
+              correctionError: gcjCorrection.strava ? correctionError : null,
+              now: now,
+            ).then((r) => stravaResults.add(r)),
+          );
+        }
+
+        if (uploadToXingzhe && xingzheClient != null) {
+          uploadFutures.add(
+            _uploadToXingzhe(
+              fingerprint: currentFingerprint,
+              sourceFilename: item.sourceFilename,
+              startTime: item.startTime,
+              sessionMeta: sessionMeta,
+              uploadFile: uploadFile,
+              correctedFile: gcjCorrection.xingzhe ? correctedFile : null,
+              correctionError: gcjCorrection.xingzhe ? correctionError : null,
+              now: now,
+            ).then((r) => xingzheResults.add(r)),
+          );
+        }
+
+        if (uploadToIntervalsIcu && intervalsIcuClient != null) {
+          uploadFutures.add(
+            _uploadToIntervalsIcu(
+              fingerprint: currentFingerprint,
+              sourceFilename: item.sourceFilename,
+              startTime: item.startTime,
+              sessionMeta: sessionMeta,
+              uploadFile: uploadFile,
+              correctedFile: gcjCorrection.intervalsIcu ? correctedFile : null,
+              correctionError: gcjCorrection.intervalsIcu
+                  ? correctionError
+                  : null,
+              now: now,
+            ).then((r) => intervalsIcuResults.add(r)),
+          );
+        }
+
+        if (uploadToOutbase && outbaseClient != null) {
+          uploadFutures.add(
+            _uploadToOutbase(
+              fingerprint: currentFingerprint,
+              sourceFilename: item.sourceFilename,
+              startTime: item.startTime,
+              sessionMeta: sessionMeta,
+              uploadFile: uploadFile,
+              correctedFile: gcjCorrection.outbase ? correctedFile : null,
+              correctionError: gcjCorrection.outbase ? correctionError : null,
+              now: now,
+            ).then((r) => outbaseResults.add(r)),
+          );
+        }
+
+        // Run all platform uploads in parallel.
+        // Each helper catches all exceptions internally, so Future.wait
+        // never sees a rejected future — this is critical: if one helper
+        // let an exception escape, Future.wait would cancel the other.
+        await Future.wait(uploadFutures);
+      } finally {
+        await _deleteRewrittenFile(correctedFile, uploadFile);
       }
-
-      if (uploadToXingzhe && xingzheClient != null) {
-        uploadFutures.add(
-          _uploadToXingzhe(
-            fingerprint: currentFingerprint,
-            sourceFilename: item.sourceFilename,
-            startTime: item.startTime,
-            sessionMeta: sessionMeta,
-            uploadFile: uploadFile,
-            now: now,
-          ).then((r) => xingzheResults.add(r)),
-        );
-      }
-
-      final List<_PlatformUploadResult> intervalsIcuResults = [];
-
-      if (uploadToIntervalsIcu && intervalsIcuClient != null) {
-        uploadFutures.add(
-          _uploadToIntervalsIcu(
-            fingerprint: currentFingerprint,
-            sourceFilename: item.sourceFilename,
-            startTime: item.startTime,
-            sessionMeta: sessionMeta,
-            uploadFile: uploadFile,
-            now: now,
-          ).then((r) => intervalsIcuResults.add(r)),
-        );
-      }
-
-      final List<_PlatformUploadResult> outbaseResults = [];
-
-      if (uploadToOutbase && outbaseClient != null) {
-        uploadFutures.add(
-          _uploadToOutbase(
-            fingerprint: currentFingerprint,
-            sourceFilename: item.sourceFilename,
-            startTime: item.startTime,
-            sessionMeta: sessionMeta,
-            uploadFile: uploadFile,
-            now: now,
-          ).then((r) => outbaseResults.add(r)),
-        );
-      }
-
-      // Run all platform uploads in parallel.
-      // Each helper catches all exceptions internally, so Future.wait
-      // never sees a rejected future — this is critical: if one helper
-      // let an exception escape, Future.wait would cancel the other.
-      await Future.wait(uploadFutures);
 
       // Aggregate Strava results
       for (final r in stravaResults) {
@@ -670,6 +716,13 @@ class SyncEngine {
       success: success,
       failed: failed,
       failureReasons: failureReasons,
+      serverReturned: activityQuery.serverReturned,
+      outOfRange: activityQuery.outOfRange,
+      invalidRecords: activityQuery.invalid,
+      rangeStart: activityQuery.rangeStart,
+      rangeEnd: activityQuery.rangeEnd,
+      otmImported: activityQuery.otmImported,
+      otmImportError: activityQuery.otmImportError,
       xingzheSuccess: xingzheSuccess,
       xingzheFailed: xingzheFailed,
       xingzheDeduped: xingzheDeduped,
@@ -792,12 +845,26 @@ class SyncEngine {
     );
   }
 
+  Future<void> _deleteRewrittenFile(File? file, File originalFile) async {
+    if (file == null || file.path == originalFile.path) {
+      return;
+    }
+    try {
+      await file.delete();
+    } catch (_) {}
+    try {
+      await file.parent.delete();
+    } catch (_) {}
+  }
+
   Future<_PlatformUploadResult> _uploadToStrava({
     required String fingerprint,
     required String sourceFilename,
     required String startTime,
     required FitSessionMeta sessionMeta,
     required File uploadFile,
+    required File? correctedFile,
+    required String? correctionError,
     required String now,
   }) async {
     final platformResults = <PlatformSyncResult>[];
@@ -808,14 +875,14 @@ class SyncEngine {
 
     final alreadySynced = await stateStore.isAlreadyUploaded(
       fingerprint,
-      'strava',
+      SyncPlatform.strava.storageKey,
     );
     bool shouldSkip = false;
 
     if (alreadySynced) {
       final remoteId = await stateStore.getRemoteActivityId(
         fingerprint,
-        'strava',
+        SyncPlatform.strava.storageKey,
       );
       bool verified = true;
       if (remoteId != null && stravaClient != null) {
@@ -826,7 +893,10 @@ class SyncEngine {
       if (verified) {
         shouldSkip = true;
       } else {
-        await stateStore.clearPlatformStatus(fingerprint, 'strava');
+        await stateStore.clearPlatformStatus(
+          fingerprint,
+          SyncPlatform.strava.storageKey,
+        );
       }
     }
 
@@ -839,46 +909,22 @@ class SyncEngine {
         ),
       );
       sDeduped++;
+    } else if (correctionError != null) {
+      platformResults.add(
+        PlatformSyncResult(
+          platform: SyncPlatform.strava,
+          status: SyncStatus.failed,
+          errorMessage: correctionError,
+          syncedAt: now,
+        ),
+      );
+      failed++;
+      sFailures.add(
+        _failSummary(fingerprint, startTime, sessionMeta, '坐标转换失败'),
+      );
+      sFailureReasons.add('Strava 上传失败 ($sourceFilename): $correctionError');
     } else {
-      File effectiveUploadFile = uploadFile;
-      File? rewrittenFile;
-
-      if (gcjCorrectionEnabled) {
-        try {
-          final FitCoordinateRewriteService svc =
-              rewriteService ?? FitCoordinateRewriteService();
-          rewrittenFile = await svc.rewrite(
-            uploadFile,
-            options: RewriteOptions(
-              startTime: startTime,
-              sourceFilename: sourceFilename,
-            ),
-          );
-          effectiveUploadFile = rewrittenFile;
-        } catch (e) {
-          platformResults.add(
-            PlatformSyncResult(
-              platform: SyncPlatform.strava,
-              status: SyncStatus.failed,
-              errorMessage: '坐标转换失败: $e',
-              syncedAt: now,
-            ),
-          );
-          failed++;
-          sFailures.add(
-            _failSummary(fingerprint, startTime, sessionMeta, '坐标转换失败'),
-          );
-          return _PlatformUploadResult(
-            platformResults: platformResults,
-            uploaded: uploaded,
-            failed: failed,
-            success: sSuccess,
-            deduped: sDeduped,
-            failures: sFailures,
-            failureReasons: sFailureReasons,
-          );
-        }
-      }
+      final File effectiveUploadFile = correctedFile ?? uploadFile;
 
       try {
         final uploadId = await stravaClient!.uploadFit(effectiveUploadFile);
@@ -891,7 +937,11 @@ class SyncEngine {
           if (errorStr.contains('duplicate of')) {
             // Safe to call concurrently — Dart is single-threaded, so both
             // platform helpers mutate the same cached Map reference.
-            await stateStore.markPlatformSynced(fingerprint, 'strava', null);
+            await stateStore.markPlatformSynced(
+              fingerprint,
+              SyncPlatform.strava.storageKey,
+              null,
+            );
             platformResults.add(
               PlatformSyncResult(
                 platform: SyncPlatform.strava,
@@ -918,7 +968,11 @@ class SyncEngine {
           }
         } else {
           final aid = (activityId as num).toInt();
-          await stateStore.markPlatformSynced(fingerprint, 'strava', aid);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.strava.storageKey,
+            aid,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.strava,
@@ -932,7 +986,11 @@ class SyncEngine {
         }
       } catch (e) {
         if (_isIdempotentSuccess(e)) {
-          await stateStore.markPlatformSynced(fingerprint, 'strava', null);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.strava.storageKey,
+            null,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.strava,
@@ -957,15 +1015,6 @@ class SyncEngine {
           );
           sFailureReasons.add('Strava 上传失败 ($sourceFilename): $e');
         }
-      } finally {
-        if (rewrittenFile != null && rewrittenFile.path != uploadFile.path) {
-          try {
-            await rewrittenFile.delete();
-          } catch (_) {}
-          try {
-            await rewrittenFile.parent.delete();
-          } catch (_) {}
-        }
       }
     }
 
@@ -986,6 +1035,8 @@ class SyncEngine {
     required String startTime,
     required FitSessionMeta sessionMeta,
     required File uploadFile,
+    required File? correctedFile,
+    required String? correctionError,
     required String now,
   }) async {
     final platformResults = <PlatformSyncResult>[];
@@ -994,7 +1045,10 @@ class SyncEngine {
     final List<FailedActivitySummary> xFailures = [];
     final List<String> xFailureReasons = [];
 
-    final skip = await stateStore.isAlreadyUploaded(fingerprint, 'xingzhe');
+    final skip = await stateStore.isAlreadyUploaded(
+      fingerprint,
+      SyncPlatform.xingzhe.storageKey,
+    );
     if (skip) {
       platformResults.add(
         PlatformSyncResult(
@@ -1004,9 +1058,25 @@ class SyncEngine {
         ),
       );
       xDeduped++;
+    } else if (correctionError != null) {
+      platformResults.add(
+        PlatformSyncResult(
+          platform: SyncPlatform.xingzhe,
+          status: SyncStatus.failed,
+          errorMessage: correctionError,
+          syncedAt: now,
+        ),
+      );
+      failed++;
+      xFailures.add(
+        _failSummary(fingerprint, startTime, sessionMeta, '坐标转换失败'),
+      );
+      xFailureReasons.add('行者 上传失败 ($sourceFilename): $correctionError');
     } else {
       try {
-        final uploadId = await xingzheClient!.uploadFit(uploadFile);
+        final uploadId = await xingzheClient!.uploadFit(
+          correctedFile ?? uploadFile,
+        );
         final result = await xingzheClient!.pollUpload(uploadId);
         final activityId = result['activity_id'];
         final error = result['error'];
@@ -1030,7 +1100,11 @@ class SyncEngine {
           } else {
             // Safe to call concurrently — Dart is single-threaded, so both
             // platform helpers mutate the same cached Map reference.
-            await stateStore.markPlatformSynced(fingerprint, 'xingzhe', null);
+            await stateStore.markPlatformSynced(
+              fingerprint,
+              SyncPlatform.xingzhe.storageKey,
+              null,
+            );
             platformResults.add(
               PlatformSyncResult(
                 platform: SyncPlatform.xingzhe,
@@ -1045,7 +1119,11 @@ class SyncEngine {
           final aid = activityId is int
               ? activityId
               : int.tryParse('$activityId') ?? 0;
-          await stateStore.markPlatformSynced(fingerprint, 'xingzhe', aid);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.xingzhe.storageKey,
+            aid,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.xingzhe,
@@ -1059,7 +1137,11 @@ class SyncEngine {
         }
       } catch (e) {
         if (_isIdempotentSuccess(e)) {
-          await stateStore.markPlatformSynced(fingerprint, 'xingzhe', null);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.xingzhe.storageKey,
+            null,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.xingzhe,
@@ -1104,6 +1186,8 @@ class SyncEngine {
     required String startTime,
     required FitSessionMeta sessionMeta,
     required File uploadFile,
+    required File? correctedFile,
+    required String? correctionError,
     required String now,
   }) async {
     final platformResults = <PlatformSyncResult>[];
@@ -1114,7 +1198,7 @@ class SyncEngine {
 
     final skip = await stateStore.isAlreadyUploaded(
       fingerprint,
-      'intervals_icu',
+      SyncPlatform.intervalsIcu.storageKey,
     );
     if (skip) {
       platformResults.add(
@@ -1125,12 +1209,30 @@ class SyncEngine {
         ),
       );
       iDeduped++;
+    } else if (correctionError != null) {
+      platformResults.add(
+        PlatformSyncResult(
+          platform: SyncPlatform.intervalsIcu,
+          status: SyncStatus.failed,
+          errorMessage: correctionError,
+          syncedAt: now,
+        ),
+      );
+      failed++;
+      iFailures.add(
+        _failSummary(fingerprint, startTime, sessionMeta, '坐标转换失败'),
+      );
+      iFailureReasons.add(
+        'Intervals.icu 上传失败 ($sourceFilename): $correctionError',
+      );
     } else {
       try {
-        final activityId = await intervalsIcuClient!.uploadFit(uploadFile);
+        final activityId = await intervalsIcuClient!.uploadFit(
+          correctedFile ?? uploadFile,
+        );
         await stateStore.markPlatformSynced(
           fingerprint,
-          'intervals_icu',
+          SyncPlatform.intervalsIcu.storageKey,
           activityId > 0 ? activityId : null,
         );
         platformResults.add(
@@ -1147,7 +1249,7 @@ class SyncEngine {
         if (_isIdempotentSuccess(e)) {
           await stateStore.markPlatformSynced(
             fingerprint,
-            'intervals_icu',
+            SyncPlatform.intervalsIcu.storageKey,
             null,
           );
           platformResults.add(
@@ -1194,6 +1296,8 @@ class SyncEngine {
     required String startTime,
     required FitSessionMeta sessionMeta,
     required File uploadFile,
+    required File? correctedFile,
+    required String? correctionError,
     required String now,
   }) async {
     final platformResults = <PlatformSyncResult>[];
@@ -1202,7 +1306,10 @@ class SyncEngine {
     final List<FailedActivitySummary> oFailures = [];
     final List<String> oFailureReasons = [];
 
-    final skip = await stateStore.isAlreadyUploaded(fingerprint, 'outbase');
+    final skip = await stateStore.isAlreadyUploaded(
+      fingerprint,
+      SyncPlatform.outbase.storageKey,
+    );
     if (skip) {
       platformResults.add(
         PlatformSyncResult(
@@ -1212,11 +1319,31 @@ class SyncEngine {
         ),
       );
       oDeduped++;
+    } else if (correctionError != null) {
+      platformResults.add(
+        PlatformSyncResult(
+          platform: SyncPlatform.outbase,
+          status: SyncStatus.failed,
+          errorMessage: correctionError,
+          syncedAt: now,
+        ),
+      );
+      failed++;
+      oFailures.add(
+        _failSummary(fingerprint, startTime, sessionMeta, '坐标转换失败'),
+      );
+      oFailureReasons.add('Outbase 上传失败 ($sourceFilename): $correctionError');
     } else {
       try {
-        final result = await outbaseClient!.uploadFit(uploadFile);
+        final result = await outbaseClient!.uploadFit(
+          correctedFile ?? uploadFile,
+        );
         if (result.success) {
-          await stateStore.markPlatformSynced(fingerprint, 'outbase', null);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.outbase.storageKey,
+            null,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.outbase,
@@ -1227,7 +1354,11 @@ class SyncEngine {
           uploaded++;
           oSuccess++;
         } else if (result.alreadyUploaded) {
-          await stateStore.markPlatformSynced(fingerprint, 'outbase', null);
+          await stateStore.markPlatformSynced(
+            fingerprint,
+            SyncPlatform.outbase.storageKey,
+            null,
+          );
           platformResults.add(
             PlatformSyncResult(
               platform: SyncPlatform.outbase,

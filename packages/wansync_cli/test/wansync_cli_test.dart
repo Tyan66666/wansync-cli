@@ -181,6 +181,39 @@ void main() {
     });
   });
 
+  group('resolveGcjCorrectionSettings', () {
+    const configured = GcjCorrectionSettings(
+      strava: true,
+      xingzhe: false,
+      intervalsIcu: true,
+      outbase: false,
+    );
+
+    test('CLI 未指定时完全沿用配置', () {
+      final result = resolveGcjCorrectionSettings(null, configured);
+      expect(result.strava, isTrue);
+      expect(result.xingzhe, isFalse);
+      expect(result.intervalsIcu, isTrue);
+      expect(result.outbase, isFalse);
+    });
+
+    test('--gcj-correction 统一覆盖所有平台为开', () {
+      final result = resolveGcjCorrectionSettings(true, configured);
+      expect(result.anyEnabled, isTrue);
+      for (final platform in SyncPlatform.values) {
+        expect(result.forSyncPlatform(platform), isTrue);
+      }
+    });
+
+    test('--no-gcj-correction 统一覆盖所有平台为关', () {
+      final result = resolveGcjCorrectionSettings(false, configured);
+      expect(result.anyEnabled, isFalse);
+      for (final platform in SyncPlatform.values) {
+        expect(result.forSyncPlatform(platform), isFalse);
+      }
+    });
+  });
+
   group('resolveGcjCorrection', () {
     test('CLI 未指定时用配置值', () {
       expect(resolveGcjCorrection(null, true), isTrue);
@@ -431,6 +464,70 @@ void main() {
         abortedReason: 'risk-control',
       );
       expect(formatSummaryText(aborted), contains('风控'));
+    });
+
+    test('文本输出带上查询范围 / 服务端条数 / OTM 导入计数', () {
+      final text = formatSummaryText(
+        const SyncSummary(
+          fetched: 2,
+          deduped: 0,
+          success: 2,
+          failed: 0,
+          serverReturned: 5,
+          outOfRange: 2,
+          invalidRecords: 1,
+          rangeStart: '2026-10-01',
+          rangeEnd: '2026-10-09',
+          otmImported: 3,
+        ),
+      );
+      expect(text, contains('查询范围: 2026-10-01 ~ 2026-10-09'));
+      expect(text, contains('服务端返回: 5 条'));
+      expect(text, contains('早于范围跳过: 2'));
+      expect(text, contains('时间无效跳过: 1'));
+      expect(text, contains('OTM 已导入3条'));
+    });
+
+    test('空结果且 OTM 导入失败时给出归因与下一步', () {
+      final text = formatSummaryText(
+        const SyncSummary(
+          fetched: 0,
+          deduped: 0,
+          success: 0,
+          failed: 0,
+          otmImportError: 'HTTP 502',
+        ),
+      );
+      expect(text, contains('OTM 导入失败'));
+      expect(text, contains('OTM 预导入没成功'));
+    });
+
+    test('JSON 输出包含 fetchDiagnostics 段', () {
+      final json =
+          jsonDecode(
+                formatSummaryJson(
+                  const SyncSummary(
+                    fetched: 1,
+                    deduped: 0,
+                    success: 1,
+                    failed: 0,
+                    serverReturned: 4,
+                    outOfRange: 2,
+                    invalidRecords: 1,
+                    rangeStart: '2026-10-01',
+                    rangeEnd: '2026-10-09',
+                    otmImported: 2,
+                    otmImportError: 'HTTP 500',
+                  ),
+                ),
+              )
+              as Map<String, dynamic>;
+      final diag = json['fetchDiagnostics'] as Map<String, dynamic>;
+      expect(diag['serverReturned'], 4);
+      expect(diag['outOfRange'], 2);
+      expect(diag['invalidRecords'], 1);
+      expect(diag['otmImported'], 2);
+      expect(diag['otmImportError'], 'HTTP 500');
     });
   });
 

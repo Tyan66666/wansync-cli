@@ -109,6 +109,12 @@ crontab -e
     "sync": {
       "lookbackDays": 3,
       "gcjCorrectionEnabled": false,
+      "gcjCorrection": {
+        "strava": false,
+        "xingzhe": false,
+        "intervalsIcu": false,
+        "outbase": false
+      },
       "uploadToStrava": true,
       "uploadToXingzhe": false,
       "uploadToIntervalsIcu": false,
@@ -123,11 +129,13 @@ crontab -e
 | 项目 | 说明 |
 |------|------|
 | `onelap` | **必填**（数据源）。其余平台按 `sync.uploadTo*` 开关决定是否启用 |
+| 取数方式 | 按日期范围（`lookback` 天）向服务端分页查询；查询前先让 OTM 把 App 侧最新记录导入（每轮 20 条，最多 3 轮）。导入失败不阻断同步，原因会写进结果 |
 | `strava.uploadMode` | `"api"`（token 自动刷新并回写）或 `"web"`（webCookies 上传，cookie 过期需在 App 重新导出配置） |
 | Strava token | access token 过期时 CLI 自动用 refresh token 刷新，并把新 token **原地回写**到配置文件 |
 | `xingzhe` / `outbase` | 需先在顽爪爪 App 中登录（获得 sessionId）再导出；sessionId 过期后需在顽爪爪 App 重新登录导出 |
 | `--platform` | 可临时覆盖 `uploadTo*` 开关，不修改配置文件 |
-| `--gcj-correction` / `--no-gcj-correction` | 临时覆盖 `sync.gcjCorrectionEnabled`（GCJ-02 → WGS-84 坐标转换），不修改配置文件 |
+| `sync.gcjCorrection` | 分平台 GCJ-02 → WGS-84 坐标转换开关（Strava / 行者 / Intervals.icu / Outbase 各自独立）。旧配置只有 `sync.gcjCorrectionEnabled` 时按「仅 Strava 纠偏」迁移 |
+| `--gcj-correction` / `--no-gcj-correction` | 临时把 `sync.gcjCorrection` 的四个平台统一覆盖为开 / 关，不修改配置文件 |
 
 ## 退出码与错误处理
 

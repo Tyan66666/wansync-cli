@@ -90,7 +90,20 @@ class SettingsService {
   static const keyXingzhePassword = 'XINGZHE_PASSWORD';
   static const keyXingzheSessionId = 'XINGZHE_SESSION_ID';
   static const keyLookbackDays = 'LOOKBACK_DAYS';
+  /// 旧版单开关，只作用于 Strava（分平台开关出现前的行为），保留用于迁移。
   static const keyGcjCorrectionEnabled = 'GCJ_CORRECTION_ENABLED';
+  static const keyGcjCorrectionStrava = 'GCJ_CORRECTION_STRAVA';
+  static const keyGcjCorrectionXingzhe = 'GCJ_CORRECTION_XINGZHE';
+  static const keyGcjCorrectionIntervalsIcu = 'GCJ_CORRECTION_INTERVALSUCU';
+  static const keyGcjCorrectionOutbase = 'GCJ_CORRECTION_OUTBASE';
+
+  /// 分平台 GCJ-02 → WGS-84 纠偏开关（UI 顺序）。
+  static const gcjCorrectionKeys = [
+    keyGcjCorrectionStrava,
+    keyGcjCorrectionXingzhe,
+    keyGcjCorrectionIntervalsIcu,
+    keyGcjCorrectionOutbase,
+  ];
   static const keyUploadToStrava = 'UPLOAD_TO_STRAVA';
   static const keyUploadToXingzhe = 'UPLOAD_TO_XINGZHE';
   static const keyIntervalsIcuAthleteId = 'INTERVALS_ICU_ATHLETE_ID';
@@ -115,6 +128,10 @@ class SettingsService {
     keyXingzheSessionId,
     keyLookbackDays,
     keyGcjCorrectionEnabled,
+    keyGcjCorrectionStrava,
+    keyGcjCorrectionXingzhe,
+    keyGcjCorrectionIntervalsIcu,
+    keyGcjCorrectionOutbase,
     keyUploadToStrava,
     keyUploadToXingzhe,
     keyIntervalsIcuAthleteId,
